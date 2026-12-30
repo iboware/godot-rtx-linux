@@ -1369,8 +1369,12 @@ void ParticlesStorage::_particles_update_buffers(Particles *particles, bool p_ma
 	RID old_instance_buffer;
 
 	if (userdata_count != particles->userdata_count) {
-		// Mismatch userdata, re-create all buffers.
-		_particles_free_data(particles);
+		// Mismatch userdata, re-create particle buffer
+		if (particles->particle_buffer.is_valid()) {
+			RD::get_singleton()->free_rid(particles->particle_buffer);
+			particles->particle_buffer = RID();
+		}
+
 	} else if (enable_motion_vectors) {
 		// Only motion vectors are required: keep the records to copy into the doubled buffer, release the uniform set.
 		old_instance_buffer = particles->particle_instance_buffer;
@@ -1396,27 +1400,29 @@ void ParticlesStorage::_particles_update_buffers(Particles *particles, bool p_ma
 			particles->restart_request = true;
 		}
 
-		PackedByteArray data;
-		uint32_t particle_instance_buffer_size = total_amount * (xform_size + 1 + 1) * sizeof(float) * 4;
-		// The flag says whether this buffer holds two halves: a buffer made without them must not keep it from an earlier one.
-		particles->instance_motion_vectors_enabled = uses_motion_vectors;
-		if (uses_motion_vectors) {
-			particle_instance_buffer_size *= 2;
-		}
+		if (particles->particle_instance_buffer.is_null()) {
+			PackedByteArray data;
+			uint32_t particle_instance_buffer_size = total_amount * (xform_size + 1 + 1) * sizeof(float) * 4;
+			// The flag says whether this buffer holds two halves: a buffer made without them must not keep it from an earlier one.
+			particles->instance_motion_vectors_enabled = uses_motion_vectors;
+			if (uses_motion_vectors) {
+				particle_instance_buffer_size *= 2;
+			}
 
-		data.resize_initialized(particle_instance_buffer_size);
+			data.resize_initialized(particle_instance_buffer_size);
 
-		// Ray tracing reads per-instance custom data through the buffer device address.
-		BitField<RD::BufferCreationBits> instance_flags = 0;
-		if (RD::get_singleton()->has_feature(RD::SUPPORTS_RAYTRACING_PIPELINE) || RD::get_singleton()->has_feature(RD::SUPPORTS_RAY_QUERY)) {
-			instance_flags.set_flag(RD::BUFFER_CREATION_DEVICE_ADDRESS_BIT);
-		}
-		particles->particle_instance_buffer = RD::get_singleton()->storage_buffer_create(particle_instance_buffer_size, data, 0, instance_flags);
-		if (old_instance_buffer.is_valid()) {
-			// As MeshStorage does when it doubles a MultiMesh buffer: both halves start with the old records.
-			uint32_t half_size = particle_instance_buffer_size / 2;
-			RD::get_singleton()->buffer_copy(old_instance_buffer, particles->particle_instance_buffer, 0, 0, half_size);
-			RD::get_singleton()->buffer_copy(old_instance_buffer, particles->particle_instance_buffer, 0, half_size, half_size);
+			// Ray tracing reads per-instance custom data through the buffer device address.
+			BitField<RD::BufferCreationBits> instance_flags = 0;
+			if (RD::get_singleton()->has_feature(RD::SUPPORTS_RAYTRACING_PIPELINE) || RD::get_singleton()->has_feature(RD::SUPPORTS_RAY_QUERY)) {
+				instance_flags.set_flag(RD::BUFFER_CREATION_DEVICE_ADDRESS_BIT);
+			}
+			particles->particle_instance_buffer = RD::get_singleton()->storage_buffer_create(particle_instance_buffer_size, data, 0, instance_flags);
+			if (old_instance_buffer.is_valid()) {
+				// As MeshStorage does when it doubles a MultiMesh buffer: both halves start with the old records.
+				uint32_t half_size = particle_instance_buffer_size / 2;
+				RD::get_singleton()->buffer_copy(old_instance_buffer, particles->particle_instance_buffer, 0, 0, half_size);
+				RD::get_singleton()->buffer_copy(old_instance_buffer, particles->particle_instance_buffer, 0, half_size, half_size);
+			}
 		}
 
 		{
