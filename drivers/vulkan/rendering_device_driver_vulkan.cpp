@@ -41,6 +41,7 @@
 
 #if defined(STREAMLINE_NGX)
 #include "drivers/streamline/streamline_ngx.h"
+#include "drivers/streamline/ngx_presentation.h"
 #endif
 #if defined(STREAMLINE_ENABLED)
 #include "drivers/streamline/streamline.h"
@@ -653,6 +654,13 @@ Error RenderingDeviceDriverVulkan::_initialize_device_extensions() {
 	_register_requested_device_extension(VK_KHR_DRIVER_PROPERTIES_EXTENSION_NAME, false);
 
 #ifdef STREAMLINE_NGX
+	if (NGXPresentation::requested()) {
+		for (const char *ext : { VK_NV_LOW_LATENCY_2_EXTENSION_NAME, VK_KHR_PRESENT_ID_EXTENSION_NAME, VK_KHR_TIMELINE_SEMAPHORE_EXTENSION_NAME, VK_NV_PRESENT_METERING_EXTENSION_NAME }) {
+			if (!requested_device_extensions.has(ext)) {
+				_register_requested_device_extension(ext, false);
+			}
+		}
+	}
 	for (const CharString &ngx_extension : StreamlineNGX::get_required_vulkan_device_extensions()) {
 		if (!requested_device_extensions.has(ngx_extension)) {
 			_register_requested_device_extension(ngx_extension, false);
@@ -1592,6 +1600,39 @@ Error RenderingDeviceDriverVulkan::_initialize_device(const LocalVector<VkDevice
 
 	VkPhysicalDeviceVulkan11Features vulkan_1_1_features = {};
 	VkPhysicalDeviceVulkan12Features vulkan_1_2_features = {};
+#ifdef STREAMLINE_NGX
+	VkPhysicalDevicePresentIdFeaturesKHR id_features = {};
+	VkPhysicalDevicePresentMeteringFeaturesNV metering_features = {};
+	if (NGXPresentation::requested() && enable_1_2_features && context_driver->functions_get().GetPhysicalDeviceFeatures2 &&
+			enabled_device_extension_names.has(VK_NV_LOW_LATENCY_2_EXTENSION_NAME) && enabled_device_extension_names.has(VK_KHR_PRESENT_ID_EXTENSION_NAME)) {
+		VkPhysicalDeviceFeatures2 query = {};
+		query.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2;
+		VkPhysicalDeviceTimelineSemaphoreFeatures timeline = {};
+		timeline.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_TIMELINE_SEMAPHORE_FEATURES;
+		query.pNext = &timeline;
+		timeline.pNext = &id_features;
+		id_features.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PRESENT_ID_FEATURES_KHR;
+		if (enabled_device_extension_names.has(VK_NV_PRESENT_METERING_EXTENSION_NAME)) {
+			metering_features.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PRESENT_METERING_FEATURES_NV;
+			id_features.pNext = &metering_features;
+		}
+		context_driver->functions_get().GetPhysicalDeviceFeatures2(physical_device, &query);
+		if (timeline.timelineSemaphore && id_features.presentId) {
+			vulkan_1_2_features.timelineSemaphore = VK_TRUE;
+			if (metering_features.presentMetering) {
+				metering_features.pNext = create_info_next;
+				create_info_next = &metering_features;
+			} else {
+				enabled_device_extension_names.erase(VK_NV_PRESENT_METERING_EXTENSION_NAME);
+			}
+			id_features.pNext = create_info_next;
+			create_info_next = &id_features;
+		}
+	}
+	if (!id_features.presentId || !vulkan_1_2_features.timelineSemaphore) {
+		enabled_device_extension_names.erase(VK_NV_LOW_LATENCY_2_EXTENSION_NAME);
+	}
+#endif
 	VkPhysicalDevice16BitStorageFeaturesKHR storage_features = {};
 	VkPhysicalDeviceMultiviewFeatures multiview_features = {};
 	if (enable_1_2_features) {
@@ -3597,6 +3638,13 @@ Error RenderingDeviceDriverVulkan::command_queue_execute_and_present(CommandQueu
 		submit_info.pWaitDstStageMask = wait_semaphores_stages.ptr();
 		submit_info.commandBufferCount = command_buffers.size();
 		submit_info.pCommandBuffers = command_buffers.ptr();
+#ifdef STREAMLINE_NGX
+		VkLatencySubmissionPresentIdNV frame = {};
+		if (p_swap_chains.size() == 1 && (frame.presentID = NGXPresentation::submit_id()) != 0) {
+			frame.sType = VK_STRUCTURE_TYPE_LATENCY_SUBMISSION_PRESENT_ID_NV;
+			submit_info.pNext = &frame;
+		}
+#endif
 		submit_info.signalSemaphoreCount = signal_semaphores.size();
 		submit_info.pSignalSemaphores = signal_semaphores.ptr();
 
@@ -3665,6 +3713,9 @@ Error RenderingDeviceDriverVulkan::command_queue_execute_and_present(CommandQueu
 		} else {
 			err = device_functions.QueuePresentKHR(device_queue.queue, &present_info);
 		}
+#elif defined(STREAMLINE_NGX)
+		SwapChain *chain = (SwapChain *)(p_swap_chains[0].id);
+		err = NGXPresentation::present(device_queue.queue, command_queue->queue_family, present_info, chain->images.ptr(), chain->images.size(), device_functions.QueuePresentKHR);
 #else
 		err = device_functions.QueuePresentKHR(device_queue.queue, &present_info);
 #endif
@@ -3964,6 +4015,11 @@ bool RenderingDeviceDriverVulkan::_determine_swap_chain_format(RenderingContextD
 }
 
 void RenderingDeviceDriverVulkan::_swap_chain_release(SwapChain *swap_chain) {
+#ifdef STREAMLINE_NGX
+	if (swap_chain->vk_swapchain) {
+		NGXPresentation::detach(swap_chain->vk_swapchain);
+	}
+#endif
 	// Destroy views and framebuffers associated to the swapchain's images.
 	for (FramebufferID framebuffer : swap_chain->framebuffers) {
 		framebuffer_free(framebuffer);
@@ -4198,9 +4254,29 @@ Error RenderingDeviceDriverVulkan::swap_chain_resize(CommandQueueID p_cmd_queue,
 	swap_create_info.compositeAlpha = composite_alpha;
 	swap_create_info.presentMode = present_mode;
 	swap_create_info.clipped = true;
+#ifdef STREAMLINE_NGX
+	VkSwapchainLatencyCreateInfoNV latency = {};
+	if (NGXPresentation::requested() && enabled_device_extension_names.has(VK_NV_LOW_LATENCY_2_EXTENSION_NAME) && enabled_device_extension_names.has(VK_KHR_PRESENT_ID_EXTENSION_NAME)) {
+		latency.sType = VK_STRUCTURE_TYPE_SWAPCHAIN_LATENCY_CREATE_INFO_NV;
+		latency.latencyModeEnable = VK_TRUE;
+		latency.pNext = swap_create_info.pNext;
+		swap_create_info.pNext = &latency;
+		const VkImageUsageFlags transfer = VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
+		if (NGXPresentation::wants_generation() && (surface_capabilities.supportedUsageFlags & transfer) == transfer &&
+				(!surface_capabilities.maxImageCount || surface_capabilities.maxImageCount > surface_capabilities.minImageCount)) {
+			swap_create_info.minImageCount = MAX(swap_create_info.minImageCount, surface_capabilities.minImageCount + 1);
+			swap_create_info.imageUsage |= transfer;
+		}
+	}
+#endif
 	err = device_functions.CreateSwapchainKHR(vk_device, &swap_create_info, VKC::get_allocation_callbacks(VK_OBJECT_TYPE_SWAPCHAIN_KHR), &swap_chain->vk_swapchain);
 	ERR_FAIL_COND_V_MSG(err != VK_SUCCESS, ERR_CANT_CREATE, vformat("Couldn't create Vulkan swapchain (VkResult error %d).", err));
 
+#ifdef STREAMLINE_NGX
+	if (latency.latencyModeEnable) {
+		NGXPresentation::attach(vk_device, swap_create_info, swap_chain->vk_swapchain, enabled_device_extension_names.has(VK_NV_PRESENT_METERING_EXTENSION_NAME));
+	}
+#endif
 #if defined(SWAPPY_FRAME_PACING_ENABLED)
 	if (swappy_frame_pacer_enable) {
 		SwappyVk_initAndGetRefreshCycleDuration(get_jni_env(), static_cast<OS_Android *>(OS::get_singleton())->get_godot_java()->get_activity(), physical_device,

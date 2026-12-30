@@ -1,14 +1,14 @@
 # Godot with path tracing and DLSS on Linux
 
-This is NVIDIA's path-tracing Godot (`github.com/NVIDIA-RTX/godot`, branch `nvidia-pt-dlss-dev` at `1dd330f7a`: Godot
-4.8 beta, upstream `master` of 2026-10-30 plus NVIDIA's path tracer and DLSS integration) with the commits on this
-branch, which bring DLSS to Linux and add to the path tracer. It is everything we know of, from our own work and from
-other people's forks, that a Linux game needs to ship path tracing with DLSS super resolution and ray reconstruction.
-The table under "What is in it, and who solved it" credits each piece.
+Branch `rtx-4.8-stable` merges Godot `4.8-stable` (`6b1d9928d`) with
+[PilferedParrot's Linux RTX port](https://github.com/PilferedParrot/godot-rtx-linux) (`1224a4ab2`),
+based on [NVIDIA's path-tracing Godot](https://github.com/NVIDIA-RTX/godot) (`1dd330f7a`).
+The table below credits the original integrations.
 
-Everything here was built and run on Linux Mint 22 (Ubuntu 24.04 base), GCC 13, NVIDIA driver 595.99.02, with an
-RTX 5070 Ti and an RTX 3060 Ti. Windows is NVIDIA's code as it was (Streamline) and has not been tried with these
-commits.
+See [Linux NVIDIA presentation](drivers/streamline/README.md) for experimental 2× Frame Generation
+and low latency. The new path was exercised on an RTX 5080 with driver 620.85.02 at 2560×1440.
+The original Linux port was tested on Linux Mint 22 with GCC 13, driver 595.99.02, an RTX 5070 Ti
+and an RTX 3060 Ti. Windows has not been tested on this branch.
 
 ## 1. What to install
 
@@ -32,9 +32,9 @@ DLSS on Linux runs on NVIDIA's NGX library from the DLSS SDK. None of the SDK is
 its licence (NVIDIA's RTX SDK licence, `LICENSE.txt` in the SDK) does not allow it to be redistributed on its own or
 under an open-source licence. You fetch it from NVIDIA yourself and, by using it, accept that licence. The build
 needs these files of release `v310.9.16`, each checked against the SHA-256 pinned in `misc/utility/ngx_sdk.py`:
-`LICENSE.txt`, eleven headers under `include/`, `lib/Linux_x86_64/libnvsdk_ngx.a` and the two runtime libraries
+`LICENSE.txt`, fourteen headers under `include/`, `lib/Linux_x86_64/libnvsdk_ngx.a` and the three runtime libraries
 `lib/Linux_x86_64/rel/libnvidia-ngx-dlss.so.310.9.16` (super resolution) and `libnvidia-ngx-dlssd.so.310.9.16`
-(ray reconstruction).
+(ray reconstruction) and `libnvidia-ngx-dlssg.so.310.9.16` (frame generation).
 
 Either let the build fetch them (it downloads each pinned file from `github.com/NVIDIA/DLSS` into `thirdparty/ngx/`,
 which git ignores), or clone the SDK yourself and point the build at it:
@@ -53,14 +53,14 @@ which git ignores), or clone the SDK yourself and point the build at it:
 
 Get this branch:
 
-    git clone --branch linux-pt-dlss --single-branch https://github.com/PilferedParrot/godot-rtx-linux.git godot-pt
+    git clone --branch rtx-4.8-stable --single-branch https://github.com/iboware/godot-rtx-linux.git godot-pt
     cd godot-pt
 
 Then, in that folder, one line:
 
     python3 -m venv .scons-venv && .scons-venv/bin/pip install scons && .scons-venv/bin/scons platform=linuxbsd target=editor -j$(nproc)
 
-This builds the editor, `bin/godot.linuxbsd.editor.x86_64`, and copies the two DLSS runtime libraries beside it.
+This builds the editor, `bin/godot.linuxbsd.editor.x86_64`, and copies the three DLSS runtime libraries beside it.
 `tests=yes` adds Godot's own tests (`bin/godot.linuxbsd.editor.x86_64 --headless --test`); `use_streamline=no`
 builds without DLSS. Export templates are built the usual Godot way (`target=template_release`).
 
@@ -98,7 +98,7 @@ Then:
 `--verbose` prints what DLSS found and the ray reconstruction check (section 5). Streamline's features are listed
 twice: the first list, all `eErrorFeatureNotSupported`, comes before NGX is loaded; what counts is the line
 `NGX: DLSS Super Resolution available, Ray Reconstruction available.` and the list after it (`DLSS supported`,
-`DLSS-RR supported`; frame generation, Reflex, PCL and NIS stay unsupported on Linux). With two NVIDIA GPUs, start it
+`DLSS-RR supported`). Linux frame generation and latency have their own diagnostics. With two NVIDIA GPUs, start it
 under the `bwrap` line of section 5.
 
 ## A small scene to try
@@ -195,7 +195,7 @@ the check; `=fail` forces the fallback.
 
 A super resolution mode left at the SDK's default asks for preset K (the SDK's defaults for Performance and Ultra
 Performance are M and L), so super resolution is right even with the other GPU visible. A preset named in
-`rendering/streamline/dlss_preset` is used as it is. Frame generation, Reflex, PCL and NIS report unsupported on Linux.
+`rendering/streamline/dlss_preset` is used as it is. PCL and NIS remain unavailable. For frame generation and latency use the native switches linked above.
 
 ## 6. Every setting this branch adds
 

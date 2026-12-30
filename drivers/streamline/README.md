@@ -8,9 +8,38 @@ NVIDIA NGX instead, so `dlss.cpp` and the renderer run unchanged on both.
 
 - DLSS Super Resolution and DLAA.
 - DLSS Ray Reconstruction (the path tracer's denoiser).
+- Experimental 2× Frame Generation via NGX Vulkan with Ray Reconstruction.
+- NVIDIA low latency via `VK_NV_low_latency2` with timeline waits and driver markers.
 
-Frame generation, Reflex, PCL and NIS report as unsupported, and the existing
-code skips them.
+## Linux presentation
+
+Set the environment before starting the game. Both options default to off.
+
+```sh
+GODOT_NGX_REFLEX=1 bin/godot.linuxbsd.editor.x86_64 --path /path/to/project --verbose
+GODOT_NGX_FRAME_GENERATION=1 bin/godot.linuxbsd.editor.x86_64 --path /path/to/project --verbose
+```
+
+The second command also enables low latency. The Streamline capability list
+still describes the Windows plugin interface. Check for `NV low latency: driver sleep`,
+`NV latency: complete driver reports`, `NGX: DLSS-G evaluated` and
+`NGX: DLSS-G generated presents` to confirm actual Linux operation. PCL, NIS,
+Reflex 2 and multi-frame generation are outside this implementation.
+Driver timestamps cover part of the frame pipeline. Measuring click-to-display
+latency requires a separate test.
+
+Use a single Vulkan window, SDR RGBA8 or BGRA8, a compatible NVIDIA driver and
+GPU, and a swapchain supporting transfers and a second acquired image. Run
+the path tracer with Ray Reconstruction so the renderer tags camera, depth
+and motion vectors. An untagged frame resets history. The first tagged frame
+seeds it. If an extra image isn't available in time, only the rendered frame
+is presented. The driver meters the pair when `VK_NV_present_metering` is available.
+The input includes the HUD, so overlays and fast camera movement can show artifacts.
+Game simulation and Godot's FPS counter still advance once per rendered frame.
+
+For validation only, set `GODOT_NGX_CAPTURE_PAIR=1` in a debug-enabled build to
+save the rendered and interpolated images at evaluations 109 and 110 under
+`user://`. This readback stalls rendering and should stay off during profiling.
 
 ## Building
 
@@ -20,15 +49,16 @@ checks each against its SHA-256, and puts them in `thirdparty/ngx/`. The SDK's
 license bars shipping it on its own, so it's fetched at build time and never
 committed. If the fetch fails, the build carries on without DLSS.
 
-The build also copies the two runtime libraries into `bin/`, where NGX looks
+The build also copies the three runtime libraries into `bin/`, where NGX looks
 for them.
 
 ## Shipping a game
 
-Copy these two files next to the exported executable:
+Copy these three files next to the exported executable:
 
 - `libnvidia-ngx-dlss.so.310.9.16` (Super Resolution)
 - `libnvidia-ngx-dlssd.so.310.9.16` (Ray Reconstruction)
+- `libnvidia-ngx-dlssg.so.310.9.16` (Frame Generation)
 
 They're in `bin/` after a build. Without them, DLSS turns itself off and the
 game renders without it. Players need an NVIDIA RTX GPU and a driver new enough

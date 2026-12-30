@@ -31,10 +31,15 @@ NGX_SDK_FILES = {
     "lib/Linux_x86_64/libnvsdk_ngx.a": "d3c50bb0d9624fc35e502a8e929b8fc1e2b505017ebdb84c0d5b627e11a235df",
     f"lib/Linux_x86_64/rel/libnvidia-ngx-dlss.so.{NGX_SDK_VERSION}": "30982c937afed85c96b8d313323de9a650a2eec6de1bb0f714b21750f4ce98f6",
     f"lib/Linux_x86_64/rel/libnvidia-ngx-dlssd.so.{NGX_SDK_VERSION}": "a5d59de18841f15779039dda567a15dd723ba737915f489271fdb5f109fbfb96",
+    "include/nvsdk_ngx_defs_dlssg.h": "c29765ab9e0125f9d724ae9811cc2abe03738d17486ec8eee80d78a1504549e1",
+    "include/nvsdk_ngx_helpers_dlssg_vk.h": "b371d90b9f4372b9a415e68a0afbdc2f31b7b552e219a9637d848749bc965316",
+    "include/nvsdk_ngx_params_dlssg.h": "c24fa5aa68ffa2808c828b75cfa32843f1606f80a145f84055ac450d7e6c74ad",
+    f"lib/Linux_x86_64/rel/libnvidia-ngx-dlssg.so.{NGX_SDK_VERSION}": "574839cae01c835de4d5845c36ca9cf75361f8160bd52397142c36a24e29e6f7",
 }
 
 # NGX looks for these next to the executable, so the build copies them into bin/.
 NGX_RUNTIME_LIBRARIES = [
+    f"lib/Linux_x86_64/rel/libnvidia-ngx-dlssg.so.{NGX_SDK_VERSION}",
     f"lib/Linux_x86_64/rel/libnvidia-ngx-dlss.so.{NGX_SDK_VERSION}",
     f"lib/Linux_x86_64/rel/libnvidia-ngx-dlssd.so.{NGX_SDK_VERSION}",
 ]

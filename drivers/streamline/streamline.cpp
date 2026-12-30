@@ -38,6 +38,7 @@
 #endif
 #ifdef STREAMLINE_NGX
 #include "drivers/streamline/streamline_ngx.h"
+#include "drivers/streamline/ngx_presentation.h"
 #endif
 
 Streamline *Streamline::singleton = nullptr;
@@ -93,6 +94,9 @@ void Streamline::update_project_settings() {
 }
 
 void Streamline::emit_marker(StreamlineMarkerType marker) {
+#ifdef STREAMLINE_NGX
+	NGXPresentation::marker(marker);
+#endif
 #ifdef STREAMLINE_ENABLED
 	StreamlineContext &sl_context = StreamlineContext::get();
 

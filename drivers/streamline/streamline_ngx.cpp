@@ -36,6 +36,7 @@
 #include "drivers/vulkan/godot_vulkan.h"
 
 #include "core/io/dir_access.h"
+#include "core/io/image.h"
 #include "core/os/mutex.h"
 #include "core/os/os.h"
 #include "core/templates/hash_map.h"
@@ -55,6 +56,9 @@
 #include <sys/sysmacros.h>
 // Keep after nvsdk_ngx_helpers_vk.h.
 #include <nvsdk_ngx_helpers_dlssd_vk.h>
+#include <nvsdk_ngx_helpers_dlssg_vk.h>
+#include "ngx_presentation.h"
+#include "streamline_data.h"
 
 #if defined(__GNUC__)
 #pragma GCC diagnostic pop
@@ -63,6 +67,9 @@
 // NGX takes paths as wchar_t, which is UTF-32 on Linux, the same as Godot's String.
 static_assert(sizeof(wchar_t) == sizeof(char32_t));
 
+namespace NGXPresentation {
+void tag(const sl::Constants &p_constants, const sl::Resource &p_depth, const sl::Resource &p_motion);
+}
 namespace {
 
 // Upstream registers Godot with Streamline under this ID, so NGX gets the same one.
@@ -99,6 +106,7 @@ struct NGXViewport {
 	NVSDK_NGX_Parameter *parameters = nullptr;
 	NVSDK_NGX_Handle *feature = nullptr;
 	NGXFeatureKey feature_key;
+	bool report_first_rr_frame = false;
 	// Stops a feature NGX refused to create from being retried, and logged, every frame.
 	bool has_failed_feature_key = false;
 	NGXFeatureKey failed_feature_key;
@@ -392,6 +400,7 @@ bool ensure_feature_matches(NGXViewport &r_viewport, const NGXFeatureKey &p_key,
 	}
 
 	r_viewport.feature_key = p_key;
+	r_viewport.report_first_rr_frame = p_key.is_ray_reconstruction;
 	r_viewport.has_failed_feature_key = false;
 	return true;
 }
@@ -545,6 +554,12 @@ sl::Result evaluate_ray_reconstruction(NGXViewport &r_viewport, VkCommandBuffer 
 		ERR_PRINT_ONCE("NGX couldn't evaluate DLSS Ray Reconstruction (" + describe_ngx_result(result) + ").");
 		return sl::Result::eErrorNGXFailed;
 	}
+	// Distinguish the first successful scene dispatch from the 256x256 startup probe.
+	NGXPresentation::tag(r_viewport.constants, *depth, *motion_vectors);
+	if (r_viewport.report_first_rr_frame) {
+		print_verbose(vformat("NGX: Ray Reconstruction evaluated %dx%d -> %dx%d.", key.render_width, key.render_height, key.output_width, key.output_height));
+		r_viewport.report_first_rr_frame = false;
+	}
 	return sl::Result::eOk;
 }
 
@@ -573,6 +588,7 @@ sl::Result sl_shutdown() {
 		return sl::Result::eOk;
 	}
 
+	NGXPresentation::detach(VK_NULL_HANDLE);
 	vkDeviceWaitIdle(ngx.device);
 	for (KeyValue<uint32_t, NGXViewport> &viewport : ngx.viewports) {
 		if (viewport.value.feature != nullptr) {
@@ -1020,5 +1036,7 @@ void finish_ray_reconstruction_check(bool p_passed, int &r_create_result, int &r
 }
 
 } // namespace StreamlineNGX
+
+#include "ngx_presentation.inc"
 
 #endif // STREAMLINE_NGX
