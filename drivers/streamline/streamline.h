@@ -55,6 +55,8 @@ public:
 	void set_internal_parameter(const char *p_key, void *p_value);
 	void *get_internal_parameter(StreamlineInternalParameterType p_internal_parameter_type);
 
+	Dictionary get_ngx_presentation_stats() const;
+	bool set_ngx_presentation_mode(const String &p_mode);
 	void update_project_settings();
 
 	Streamline();

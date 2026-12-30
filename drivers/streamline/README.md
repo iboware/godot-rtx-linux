@@ -68,3 +68,19 @@ for this SDK; anything else starts normally, just without DLSS.
 
 Bump `NGX_SDK_VERSION` in `misc/utility/ngx_sdk.py`, download the new files
 and replace every hash in `NGX_SDK_FILES`. Update the file names above to match.
+
+## Changing presentation mode at runtime
+
+Use `GODOT_NGX_RUNTIME_MODES=1` before launch to provision the swapchain for
+live switching even when starting with both features off. The existing environment
+flags still choose the initial mode. Call `Streamline.set_ngx_presentation_mode(mode)`
+with `"off"`, `"latency"` or `"2x"`. A true return value means the request was
+queued. The driver applies it at the next frame boundary and resets interpolation
+history. The selection survives swapchain recreation within that process.
+
+`Streamline.get_ngx_presentation_stats()` reports the selected mode, pending
+state, swapchain availability, feature status and counters. Use the differences
+between two samples of `rendered` and `generated` over the same elapsed time.
+The total rate is the sum of those differences divided by elapsed seconds.
+The counters track accepted Vulkan presentations. They reset when the swapchain
+is recreated and do not measure display scanout. Check `available` before using them.

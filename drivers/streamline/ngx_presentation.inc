@@ -8,6 +8,24 @@ bool enabled(const char *p_name) {
 	return v && strcmp(v, "1") == 0;
 }
 
+enum class Mode { OFF, LATENCY, GENERATION };
+
+bool runtime_modes() {
+	static const bool allow = enabled("GODOT_NGX_RUNTIME_MODES");
+	return allow;
+}
+
+// Keep the requested mode across swapchain recreation. Access under present_mutex.
+Mode &selected_mode() {
+	static Mode mode = enabled("GODOT_NGX_FRAME_GENERATION") ? Mode::GENERATION :
+			(enabled("GODOT_NGX_REFLEX") ? Mode::LATENCY : Mode::OFF);
+	return mode;
+}
+
+const char *mode_name(Mode p_mode) {
+	return p_mode == Mode::GENERATION ? "2x" : (p_mode == Mode::LATENCY ? "latency" : "off");
+}
+
 struct SurfaceImage {
 	VkImage image = VK_NULL_HANDLE;
 	VkImageView view = VK_NULL_HANDLE;
@@ -32,7 +50,10 @@ struct Presentation {
 	uint64_t frame = 1;
 	uint64_t last_present = 0;
 	uint64_t sleeps = 0;
+	uint64_t rendered = 0;
 	uint64_t generated = 0;
+	bool can_generate = false;
+	bool change_pending = false;
 	uint64_t skipped = 0;
 	uint64_t evaluated = 0;
 	bool active = false;
@@ -63,6 +84,28 @@ void disable_latency() {
 	VkLatencySleepModeInfoNV off = {};
 	off.sType = VK_STRUCTURE_TYPE_LATENCY_SLEEP_MODE_INFO_NV;
 	vkSetLatencySleepModeNV(state.device, state.chain, &off);
+}
+
+// Switch on the next frame before any sleep, input or submission markers.
+// Keep the NGX feature and in-flight resources alive until swapchain teardown.
+void apply_mode() {
+	state.change_pending = false;
+	const Mode mode = selected_mode();
+	const bool use_latency = mode != Mode::OFF;
+	if (use_latency != state.active) {
+		VkLatencySleepModeInfoNV info = {};
+		info.sType = VK_STRUCTURE_TYPE_LATENCY_SLEEP_MODE_INFO_NV;
+		info.lowLatencyMode = use_latency ? VK_TRUE : VK_FALSE;
+		if (vkSetLatencySleepModeNV(state.device, state.chain, &info) != VK_SUCCESS) {
+			WARN_PRINT("NV low latency mode change rejected by driver.");
+			return;
+		}
+		state.active = use_latency;
+	}
+	state.generation = mode == Mode::GENERATION && state.can_generate;
+	state.tagged = false;
+	state.reset = true;
+	print_verbose(vformat("NV presentation mode %s, latency %d, generation %d.", mode_name(mode), int(state.active), int(state.generation)));
 }
 
 void report_timings() {
@@ -313,12 +356,42 @@ bool evaluate(VkCommandBuffer p_cmd, VkImage p_real) {
 
 bool wants_generation() {
 	static const bool generation = enabled("GODOT_NGX_FRAME_GENERATION");
-	return generation;
+	return runtime_modes() || generation;
 }
 
 bool requested() {
 	static const bool reflex = enabled("GODOT_NGX_REFLEX");
 	return reflex || wants_generation();
+}
+
+Dictionary get_stats() {
+	MutexLock lock(present_mutex);
+	Dictionary stats;
+	stats["mode"] = mode_name(selected_mode());
+	stats["available"] = state.chain != VK_NULL_HANDLE;
+	stats["can_generate"] = state.can_generate;
+	stats["pending"] = state.change_pending;
+	stats["latency"] = state.active;
+	stats["generation"] = state.generation;
+	stats["rendered"] = int64_t(state.rendered);
+	stats["generated"] = int64_t(state.generated);
+	stats["skipped"] = int64_t(state.skipped);
+	stats["evaluated"] = int64_t(state.evaluated);
+	stats["sleeps"] = int64_t(state.sleeps);
+	return stats;
+}
+
+bool set_mode(const String &p_mode) {
+	MutexLock lock(present_mutex);
+	if (!runtime_modes() || !state.chain || (p_mode != "off" && p_mode != "latency" && p_mode != "2x")) {
+		return false;
+	}
+	if (p_mode == "2x" && !state.can_generate) {
+		return false;
+	}
+	selected_mode() = p_mode == "2x" ? Mode::GENERATION : (p_mode == "latency" ? Mode::LATENCY : Mode::OFF);
+	state.change_pending = true;
+	return true;
 }
 
 void attach(VkDevice p_device, const VkSwapchainCreateInfoKHR &p_info, VkSwapchainKHR p_chain, bool p_metering) {
@@ -340,15 +413,11 @@ void attach(VkDevice p_device, const VkSwapchainCreateInfoKHR &p_info, VkSwapcha
 	state.format = p_info.imageFormat;
 	state.size = p_info.imageExtent;
 	state.metering = p_metering;
-	VkLatencySleepModeInfoNV sleep = {};
-	sleep.sType = VK_STRUCTURE_TYPE_LATENCY_SLEEP_MODE_INFO_NV;
-	sleep.lowLatencyMode = VK_TRUE;
-	VkResult r = vkSetLatencySleepModeNV(p_device, p_chain, &sleep);
-	state.active = r == VK_SUCCESS;
-	state.generation = state.active && wants_generation() && (p_info.imageUsage & VK_IMAGE_USAGE_TRANSFER_SRC_BIT) &&
+	state.can_generate = wants_generation() && (p_info.imageUsage & VK_IMAGE_USAGE_TRANSFER_SRC_BIT) &&
 			p_info.imageColorSpace == VK_COLOR_SPACE_SRGB_NONLINEAR_KHR &&
 			(state.format == VK_FORMAT_B8G8R8A8_UNORM || state.format == VK_FORMAT_R8G8B8A8_UNORM);
-	print_line(vformat("NV low latency: mode result %d, swapchain %dx%d, meter %d, generation requested %d.", int(r), state.size.width, state.size.height, int(state.metering), int(state.generation)));
+	apply_mode();
+	print_line(vformat("NV presentation: swapchain %dx%d, meter %d, latency %d, generation %d.", state.size.width, state.size.height, int(state.metering), int(state.active), int(state.generation)));
 }
 
 void detach(VkSwapchainKHR p_chain) {
@@ -390,6 +459,9 @@ void marker(int p_event) {
 		return;
 	}
 	MutexLock lock(present_mutex);
+	if (p_event == STREAMLINE_MARKER_BEFORE_MESSAGE_LOOP && state.change_pending) {
+		apply_mode();
+	}
 	if (!state.active) {
 		return;
 	}
@@ -484,11 +556,24 @@ VkResult present(VkQueue p_queue, uint32_t p_family, VkPresentInfoKHR &p_info, c
 		return p_present(p_queue, &p_info);
 	}
 	MutexLock lock(present_mutex);
-	bool tagged = state.tagged;
+	const bool tagged = state.tagged;
 	state.tagged = false;
-	if (!state.active || p_info.swapchainCount != 1 || state.chain != p_info.pSwapchains[0] || state.frame <= state.last_present) {
+	if (p_info.swapchainCount != 1 || state.chain != p_info.pSwapchains[0]) {
 		state.reset = true;
 		return p_present(p_queue, &p_info);
+	}
+	// Count accepted presentations, including plain raster and fallback frames.
+	// An interpolated presentation is counted separately and only on success.
+	auto present_rendered = [&](const VkPresentInfoKHR &p_rendered) {
+		const VkResult result = p_present(p_queue, &p_rendered);
+		if (result == VK_SUCCESS || result == VK_SUBOPTIMAL_KHR) {
+			++state.rendered;
+		}
+		return result;
+	};
+	if (!state.active || state.frame <= state.last_present) {
+		state.reset = true;
+		return present_rendered(p_info);
 	}
 	state.last_present = state.frame;
 	VkPresentIdKHR id = {};
@@ -500,12 +585,12 @@ VkResult present(VkQueue p_queue, uint32_t p_family, VkPresentInfoKHR &p_info, c
 	real.pNext = &id;
 	if (!tagged || !state.generation || p_info.waitSemaphoreCount != 1 || p_count > 16) {
 		state.reset = true;
-		return p_present(p_queue, &real);
+		return present_rendered(real);
 	}
 	if (!state.parameters && !initialize_slots(p_count, p_family)) {
 		WARN_PRINT("NGX: DLSS-G unavailable or initialization failed. Continuing with rendered frames.");
-		state.generation = false;
-		return p_present(p_queue, &real);
+		state.generation = state.can_generate = false;
+		return present_rendered(real);
 	}
 	const unsigned index = p_info.pImageIndices[0];
 	Slot &s = state.slots[index];
@@ -522,9 +607,9 @@ VkResult present(VkQueue p_queue, uint32_t p_family, VkPresentInfoKHR &p_info, c
 	// The first evaluation seeds the history. Never display that as an extra frame.
 	const bool seed = state.reset || state.params.reset;
 	if (!evaluate(s.cmd, p_images[index])) {
-		state.generation = false;
+		state.generation = state.can_generate = false;
 		vkEndCommandBuffer(s.cmd);
-		return p_present(p_queue, &real);
+		return present_rendered(real);
 	}
 #ifdef DEBUG_ENABLED
 	FrameAudit audit;
@@ -586,6 +671,6 @@ VkResult present(VkQueue p_queue, uint32_t p_family, VkPresentInfoKHR &p_info, c
 			return result;
 		}
 	}
-	return p_present(p_queue, &real);
+	return present_rendered(real);
 }
 } // namespace NGXPresentation

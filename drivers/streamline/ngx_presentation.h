@@ -1,9 +1,12 @@
 #pragma once
 
 #ifdef STREAMLINE_NGX
+#include "core/variant/dictionary.h"
 #include "drivers/vulkan/godot_vulkan.h"
 
 namespace NGXPresentation {
+Dictionary get_stats();
+bool set_mode(const String &p_mode);
 bool requested();
 bool wants_generation();
 void marker(int p_event);

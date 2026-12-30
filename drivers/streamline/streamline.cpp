@@ -43,7 +43,25 @@
 
 Streamline *Streamline::singleton = nullptr;
 
+Dictionary Streamline::get_ngx_presentation_stats() const {
+#ifdef STREAMLINE_NGX
+	return NGXPresentation::get_stats();
+#else
+	return Dictionary();
+#endif
+}
+
+bool Streamline::set_ngx_presentation_mode(const String &p_mode) {
+#ifdef STREAMLINE_NGX
+	return NGXPresentation::set_mode(p_mode);
+#else
+	return false;
+#endif
+}
+
 void Streamline::_bind_methods() {
+	ClassDB::bind_method(D_METHOD("get_ngx_presentation_stats"), &Streamline::get_ngx_presentation_stats);
+	ClassDB::bind_method(D_METHOD("set_ngx_presentation_mode", "mode"), &Streamline::set_ngx_presentation_mode);
 	ClassDB::bind_method(D_METHOD("set_parameter", "parameter_type", "value"), &Streamline::set_parameter);
 	ClassDB::bind_method(D_METHOD("get_capability", "capability_type"), &Streamline::get_capability);
 
